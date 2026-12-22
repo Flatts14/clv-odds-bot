@@ -40,15 +40,22 @@ def get_scheduled_sports() -> tuple[list[str], str]:
     weekday = now_est.weekday()  # 0=Mon ... 4=Fri, 5=Sat, 6=Sun
     is_morning = now_est.hour < 12
 
-    sports = ["basketball_nba", "icehockey_nhl"]
-    if is_morning:
+    sports = [
+        "basketball_nba",
+        "icehockey_nhl",
+        "basketball_ncaab",
+        "americanfootball_ncaaf",
+]
+if is_morning:
         window = "Morning Opener Scan"
-        if weekday in (4, 5, 6):  # Fri, Sat, Sun
-            sports.extend(["americanfootball_nfl", "soccer_epl"])
-    else:
+       
+else:
         window = "Afternoon Pre-Lock Scan"
-
-    return sports, f"{window} ({now_est.strftime('%a %I:%M %p EST')})"
+if weekday in (1, 3, 4, 5, 6):  # Tue, Thu, Fri, Sat, Sun
+        sports.append("americanfootball_nfl")
+if weekday in (1, 2, 5, 6):     # Tue, Wed, Sat, Sun
+        sports.append("soccer_epl")
+return sports, f"{window} ({now_est.strftime('%a %I:%M %p EST')})"
 
 
 def decimal_to_american(dec: float) -> str:
