@@ -15,7 +15,7 @@ BOOKMAKERS = ",".join([SHARP_BOOK] + sorted(TARGET_BOOKS))
 BANKROLL = 305.85              # Your bankroll (Total Wallet from Juice Reel)
 WIFE_BANKROLL = 200.00         # Her bankroll
 WIFE_CODE_NAME = "Queen Duck"  # Her syndicate code name
-KELLY_FRACTION = 0.25          # Quarter-Kelly for bankroll protection
+KELLY_FRACTION = 0.50          # Half-Kelly for bankroll protection
 MAX_STAKE_PCT = 2.0            # Cap any single alert at 2.0% of bankroll
 MIN_NET_EV_PERCENT = 1.0       # Minimum TAKER Net EV% (after fees) to alert
 
@@ -219,7 +219,7 @@ def find_ev_plays(game: dict, sport_label: str) -> list[tuple[float, str]]:
                         f"• **{m_key.upper()}:** {o['name']}{point_str} @ **{decimal_to_american(book_dec)}** ({book_display})\n"
                         f"• **Pinnacle Fair (Power):** {decimal_to_american(fair_dec)} ({fair_p * 100:.1f}%)\n"
                         f"• **Gross:** {ev['gross']:+.2f}% | **{ev['fee_label']}:** **{ev['net']:+.2f}%**\n"
-                        f"• **¼ Kelly Size ({pct:.2f}%):** **You:** ${stake:.2f} | **{WIFE_CODE_NAME}:** ${wife_stake:.2f}"
+                        f"• **½ Kelly Size ({pct:.2f}%):** **You:** ${stake:.2f} | **{WIFE_CODE_NAME}:** ${wife_stake:.2f}"
                     )
                     plays.append((ev["net"], text))
     return plays
