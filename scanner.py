@@ -15,7 +15,7 @@ BOOKMAKERS = ",".join([SHARP_BOOK] + sorted(TARGET_BOOKS))
 BANKROLL = 305.85            # Total Wallet from Juice Reel
 KELLY_FRACTION = 0.25        # Quarter-Kelly for bankroll protection
 MAX_STAKE_PCT = 2.0          # Cap any single alert at 2.0% of bankroll ($6.12)
-MIN_NET_EV_PERCENT = 1.0     # Minimum Net EV% (after fees) to alert
+MIN_NET_EV_PERCENT = 1.0     # Minimum TAKER Net EV% (after fees) to alert
 
 # Quality Filters
 MAX_STALE_MINUTES = 15       # Ignore Pinnacle lines older than this
@@ -110,23 +110,22 @@ def calc_kelly_stake(fair_p: float, net_dec: float) -> tuple[float, float]:
     return BANKROLL * frac, frac * 100.0
 
 
-def calc_fee_adjusted_ev(book_key: str, fair_p: float, book_dec: float) -> dict:
+def calc_taker_ev(book_key: str, fair_p: float, book_dec: float) -> dict:
+    """
+    Calculates Gross EV% and exact TAKER Net EV% after platform fees.
+    """
     gross_ev = (fair_p * book_dec - 1.0) * 100.0
     p = 1.0 / book_dec
 
     if book_key == "kalshi":
         taker_fee = 0.07 * p * (1.0 - p)
-        maker_fee = 0.0175 * p * (1.0 - p)
         taker_dec = 1.0 / (p + taker_fee)
-        maker_dec = 1.0 / (p + maker_fee)
         taker_ev = (fair_p * taker_dec - 1.0) * 100.0
-        maker_ev = (fair_p * maker_dec - 1.0) * 100.0
         return {
             "gross": gross_ev,
-            "taker": taker_ev,
-            "maker": maker_ev,
-            "sort_ev": maker_ev,
-            "best_dec": maker_dec,
+            "net": taker_ev,
+            "net_dec": taker_dec,
+            "fee_label": "Taker Net",
         }
 
     if book_key == "polymarket":
@@ -135,29 +134,28 @@ def calc_fee_adjusted_ev(book_key: str, fair_p: float, book_dec: float) -> dict:
         taker_ev = (fair_p * taker_dec - 1.0) * 100.0
         return {
             "gross": gross_ev,
-            "taker": taker_ev,
-            "maker": gross_ev,
-            "sort_ev": gross_ev,
-            "best_dec": book_dec,
+            "net": taker_ev,
+            "net_dec": taker_dec,
+            "fee_label": "Taker Net",
         }
 
     if book_key == "prophetx":
+        # 2% commission on net winnings only
         net_dec = 1.0 + (book_dec - 1.0) * 0.98
         net_ev = (fair_p * net_dec - 1.0) * 100.0
         return {
             "gross": gross_ev,
-            "taker": net_ev,
-            "maker": None,
-            "sort_ev": net_ev,
-            "best_dec": net_dec,
+            "net": net_ev,
+            "net_dec": net_dec,
+            "fee_label": "Net (after 2%)",
         }
 
+    # DraftKings / standard sportsbook (vig baked into posted line)
     return {
         "gross": gross_ev,
-        "taker": gross_ev,
-        "maker": None,
-        "sort_ev": gross_ev,
-        "best_dec": book_dec,
+        "net": gross_ev,
+        "net_dec": book_dec,
+        "fee_label": "Net",
     }
 
 
@@ -203,34 +201,24 @@ def find_ev_plays(game: dict, sport_label: str) -> list[tuple[float, str]]:
                 if not book_dec or book_dec <= 1.0:
                     continue
 
-                ev = calc_fee_adjusted_ev(book_key, fair_p, book_dec)
-                if ev["sort_ev"] >= MIN_NET_EV_PERCENT:
+                ev = calc_taker_ev(book_key, fair_p, book_dec)
+                if ev["net"] >= MIN_NET_EV_PERCENT:
                     fair_dec = 1.0 / fair_p
                     point = o.get("point")
                     point_str = f" {point:+g}" if isinstance(point, (int, float)) else ""
-                    stake, pct = calc_kelly_stake(fair_p, ev["best_dec"])
+                    stake, pct = calc_kelly_stake(fair_p, ev["net_dec"])
 
                     link = o.get("link") or mkt_link or book_link
                     book_display = f"[`{book_key}`]({link})" if link else f"`{book_key}`"
 
-                    if ev["maker"] is not None:
-                        ev_line = (
-                            f"**Gross:** {ev['gross']:+.2f}% | "
-                            f"**Taker Net:** {ev['taker']:+.2f}% | "
-                            f"**Maker Net:** **{ev['maker']:+.2f}%**"
-                        )
-                    else:
-                        label = "Net (after 2%)" if book_key == "prophetx" else "Net"
-                        ev_line = f"**Gross:** {ev['gross']:+.2f}% | **{label}:** **{ev['taker']:+.2f}%**"
-
                     text = (
-                        f"🎯 **{ev['sort_ev']:+.2f}% Best Net EV** | [{sport_label}] {matchup}\n"
+                        f"🎯 **{ev['net']:+.2f}% Taker Net EV** | [{sport_label}] {matchup}\n"
                         f"• **{m_key.upper()}:** {o['name']}{point_str} @ **{decimal_to_american(book_dec)}** ({book_display})\n"
                         f"• **Pinnacle Fair (Power):** {decimal_to_american(fair_dec)} ({fair_p * 100:.1f}%)\n"
-                        f"• {ev_line}\n"
+                        f"• **Gross:** {ev['gross']:+.2f}% | **{ev['fee_label']}:** **{ev['net']:+.2f}%**\n"
                         f"• **¼ Kelly Size:** **${stake:.2f}** ({pct:.2f}% of ${BANKROLL:.2f})"
                     )
-                    plays.append((ev["sort_ev"], text))
+                    plays.append((ev["net"], text))
     return plays
 
 
@@ -283,19 +271,19 @@ def main():
         for game in games:
             all_plays.extend(find_ev_plays(game, label))
 
-    # Combined best-first list across all sports
+    # Combined best-first list across all sports (Taker Net EV%)
     all_plays.sort(key=lambda x: x[0], reverse=True)
     sorted_texts = [text for _, text in all_plays]
 
     if sorted_texts:
         header = (
-            f"📊 **Pinnacle Power +EV — {window_label}**\n"
-            f"_{len(sorted_texts)} play(s) ≥ +{MIN_NET_EV_PERCENT:.1f}% Net EV across {len(sports)} sport(s), Best First_"
+            f"📊 **Pinnacle Power +EV (Taker-Only) — {window_label}**\n"
+            f"_{len(sorted_texts)} play(s) ≥ +{MIN_NET_EV_PERCENT:.1f}% Taker Net EV across {len(sports)} sport(s), Best First_"
         )
         footer = f"_API Credits Remaining: {remaining} (This run: {total_cost})_"
         send_discord_message(header + "\n\n" + "\n\n".join(sorted_texts) + "\n\n" + footer)
     else:
-        print(f"{window_label}: Scanned {total_games} games across {sports}. No plays met +{MIN_NET_EV_PERCENT:.1f}% Net EV. Credits left: {remaining}")
+        print(f"{window_label}: Scanned {total_games} games across {sports}. No plays met +{MIN_NET_EV_PERCENT:.1f}% Taker Net EV. Credits left: {remaining}")
 
 
 if __name__ == "__main__":
