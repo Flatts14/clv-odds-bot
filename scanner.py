@@ -12,16 +12,16 @@ TARGET_BOOKS = {"draftkings", "prophetx", "kalshi", "polymarket"}
 BOOKMAKERS = ",".join([SHARP_BOOK] + sorted(TARGET_BOOKS))
 
 # Bankroll & Staking Settings
-BANKROLL = 305.85            # Your bankroll (Total Wallet from Juice Reel)
-WIFE_BANKROLL = 200.00       # Her bankroll
+BANKROLL = 305.85              # Your bankroll (Total Wallet from Juice Reel)
+WIFE_BANKROLL = 200.00         # Her bankroll
 WIFE_CODE_NAME = "Queen Duck"  # Her syndicate code name
-KELLY_FRACTION = 0.25        # Quarter-Kelly for bankroll protection
-MAX_STAKE_PCT = 2.0          # Cap any single alert at 2.0% of bankroll
-MIN_NET_EV_PERCENT = 1.0     # Minimum TAKER Net EV% (after fees) to alert
+KELLY_FRACTION = 0.25          # Quarter-Kelly for bankroll protection
+MAX_STAKE_PCT = 2.0            # Cap any single alert at 2.0% of bankroll
+MIN_NET_EV_PERCENT = 1.0       # Minimum TAKER Net EV% (after fees) to alert
 
 # Quality Filters
-MAX_STALE_MINUTES = 15       # Ignore Pinnacle lines older than this
-MAX_PINNACLE_HOLD = 0.045    # Ignore wide/illiquid Pinnacle markets (>4.5% hold)
+MAX_STALE_MINUTES = 15         # Ignore Pinnacle lines older than this
+MAX_PINNACLE_HOLD = 0.045      # Ignore wide/illiquid Pinnacle markets (>4.5% hold)
 
 # Polymarket taker fee coefficient:
 # 0.05 = International sports/NFL, 0.0695 = Polymarket US API baseline
@@ -284,6 +284,8 @@ def main():
             f"_{len(sorted_texts)} play(s) ≥ +{MIN_NET_EV_PERCENT:.1f}% Taker Net EV across {len(sports)} sport(s), Best First_"
         )
         footer = f"_API Credits Remaining: {remaining} (This run: {total_cost})_"
+        if datetime.now(ZoneInfo("America/New_York")).weekday() == 6:  # Sunday
+            footer += "\n💡 *Sunday Bankroll Check: Check Juice Reel Total Wallet—if you're past ~$335, update `BANKROLL` in `scanner.py`!*"
         send_discord_message(header + "\n\n" + "\n\n".join(sorted_texts) + "\n\n" + footer)
     else:
         print(f"{window_label}: Scanned {total_games} games across {sports}. No plays met +{MIN_NET_EV_PERCENT:.1f}% Taker Net EV. Credits left: {remaining}")
