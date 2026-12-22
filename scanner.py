@@ -45,18 +45,19 @@ def get_scheduled_sports() -> tuple[list[str], str]:
         "icehockey_nhl",
         "basketball_ncaab",
         "americanfootball_ncaaf",
-]
-if is_morning:
-        window = "Morning Opener Scan"
-       
-else:
-        window = "Afternoon Pre-Lock Scan"
-if weekday in (1, 3, 4, 5, 6):  # Tue, Thu, Fri, Sat, Sun
-        sports.append("americanfootball_nfl")
-if weekday in (1, 2, 5, 6):     # Tue, Wed, Sat, Sun
-        sports.append("soccer_epl")
-return sports, f"{window} ({now_est.strftime('%a %I:%M %p EST')})"
+    ]
 
+    if is_morning:
+        window = "Morning Opener Scan"
+    else:
+        window = "Afternoon Pre-Lock Scan"
+
+    if weekday in (1, 3, 4, 5, 6):  # Tue, Thu, Fri, Sat, Sun
+            sports.append("americanfootball_nfl")
+    if weekday in (1, 2, 5, 6):     # Tue, Wed, Sat, Sun
+            sports.append("soccer_epl")
+
+    return sports, f"{window} ({now_est.strftime('%a %I:%M %p EST')})"   
 
 def decimal_to_american(dec: float) -> str:
     if dec >= 2.0:
