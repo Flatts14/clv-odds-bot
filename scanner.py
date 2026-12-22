@@ -12,9 +12,11 @@ TARGET_BOOKS = {"draftkings", "prophetx", "kalshi", "polymarket"}
 BOOKMAKERS = ",".join([SHARP_BOOK] + sorted(TARGET_BOOKS))
 
 # Bankroll & Staking Settings
-BANKROLL = 305.85            # Total Wallet from Juice Reel
+BANKROLL = 305.85            # Your bankroll (Total Wallet from Juice Reel)
+WIFE_BANKROLL = 200.00       # Her bankroll
+WIFE_CODE_NAME = "Queen Duck"  # Her syndicate code name
 KELLY_FRACTION = 0.25        # Quarter-Kelly for bankroll protection
-MAX_STAKE_PCT = 2.0          # Cap any single alert at 2.0% of bankroll ($6.12)
+MAX_STAKE_PCT = 2.0          # Cap any single alert at 2.0% of bankroll
 MIN_NET_EV_PERCENT = 1.0     # Minimum TAKER Net EV% (after fees) to alert
 
 # Quality Filters
@@ -207,6 +209,7 @@ def find_ev_plays(game: dict, sport_label: str) -> list[tuple[float, str]]:
                     point = o.get("point")
                     point_str = f" {point:+g}" if isinstance(point, (int, float)) else ""
                     stake, pct = calc_kelly_stake(fair_p, ev["net_dec"])
+                    wife_stake = WIFE_BANKROLL * (pct / 100.0)
 
                     link = o.get("link") or mkt_link or book_link
                     book_display = f"[`{book_key}`]({link})" if link else f"`{book_key}`"
@@ -216,7 +219,7 @@ def find_ev_plays(game: dict, sport_label: str) -> list[tuple[float, str]]:
                         f"• **{m_key.upper()}:** {o['name']}{point_str} @ **{decimal_to_american(book_dec)}** ({book_display})\n"
                         f"• **Pinnacle Fair (Power):** {decimal_to_american(fair_dec)} ({fair_p * 100:.1f}%)\n"
                         f"• **Gross:** {ev['gross']:+.2f}% | **{ev['fee_label']}:** **{ev['net']:+.2f}%**\n"
-                        f"• **¼ Kelly Size:** **${stake:.2f}** ({pct:.2f}% of ${BANKROLL:.2f})"
+                        f"• **¼ Kelly Size ({pct:.2f}%):** **You:** ${stake:.2f} | **{WIFE_CODE_NAME}:** ${wife_stake:.2f}"
                     )
                     plays.append((ev["net"], text))
     return plays
