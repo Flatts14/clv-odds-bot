@@ -170,6 +170,11 @@ def calc_taker_ev(book_key: str, fair_p: float, book_dec: float) -> dict:
 
 
 def find_ev_plays(game: dict, sport_label: str) -> list[tuple[float, str]]:
+    commence_str = game.get("commence_time")
+    if commence_str:
+        commence_dt = datetime.fromisoformat(commence_str.replace("Z", "+00:00"))
+        if commence_dt <= datetime.now(timezone.utc):
+            return []
     books = {b["key"]: b for b in game.get("bookmakers", [])}
     if SHARP_BOOK not in books:
         return []
@@ -297,6 +302,9 @@ def main():
         send_discord_message(header + "\n\n" + "\n\n".join(sorted_texts) + "\n\n" + footer)
     else:
         print(f"{window_label}: Scanned {total_games} games across {sports}. No plays met +{MIN_NET_EV_PERCENT:.1f}% Taker Net EV. Credits left: {remaining}")
+        send_discord_message(
+            f"No +EV plays found between {MIN_NET_EV_PERCENT}% and {MAX_NET_EV_PERCENT}% on this scan."
+        )
 
 
 if __name__ == "__main__":
