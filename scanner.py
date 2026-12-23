@@ -237,12 +237,12 @@ def send_discord_message(content: str) -> None:
     chunk = ""
     for block in content.split("\n\n"):
         if len(chunk) + len(block) + 2 > 1900:
-            requests.post(WEBHOOK_URL, json={"content": chunk}, timeout=15).raise_for_status()
+            requests.post(WEBHOOK_URL, json={"content": chunk,    "flags":  4}, timeout=15).raise_for_status()
             chunk = block
         else:
             chunk = f"{chunk}\n\n{block}" if chunk else block
     if chunk:
-        requests.post(WEBHOOK_URL, json={"content": chunk}, timeout=15).raise_for_status()
+        requests.post(WEBHOOK_URL, json={"content": chunk, "flags": 4}, timeout=15).raise_for_status()
 
 
 def main():
