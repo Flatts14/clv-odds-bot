@@ -3,8 +3,8 @@ name: CLV Odds Scanner
 on:    
   workflow_dispatch: # Lets you test it manually anytime
   schedule:
-    - cron: '0 14 * * *'   # 9:00 AM EST daily (15 credits/run ≈ 450 credits/mo)
-    - cron: '0 21 * * *'   # 4:00 PM EST daily (15 credits/run ≈ 450 credits/mo)
+    - cron: '7 14 * * *'   # 9:07 AM EST daily (15 credits/run ≈ 450 credits/mo)
+    - cron: '7 21 * * *'   # 4:07 PM EST daily (15 credits/run ≈ 450 credits/mo)
 jobs:
   scan:
     runs-on: ubuntu-latest
