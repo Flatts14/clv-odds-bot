@@ -18,7 +18,7 @@ WIFE_CODE_NAME = "Queen Duck"  # Her syndicate code name
 KELLY_FRACTION = 0.50          # Half-Kelly for bankroll protection
 MAX_STAKE_PCT = 2.0            # Cap any single alert at 2.0% of bankroll
 MIN_NET_EV_PERCENT = 1.0       # Minimum TAKER Net EV% (after fees) to alert
-
+MAX_NET_EV_PERCENT = 15.0   # Skip stale/live-line outliers over 15% EV
 # Quality Filters
 MAX_STALE_MINUTES = 15         # Ignore Pinnacle lines older than this
 MAX_PINNACLE_HOLD = 0.045      # Ignore wide/illiquid Pinnacle markets (>4.5% hold)
