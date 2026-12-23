@@ -212,7 +212,7 @@ def find_ev_plays(game: dict, sport_label: str) -> list[tuple[float, str]]:
                     continue
 
                 ev = calc_taker_ev(book_key, fair_p, book_dec)
-                if ev["net"] >= MIN_NET_EV_PERCENT:
+                if MIN_NET_EV_PERCENT <= ev["net"] <= MAX_NET_EV_PERCENT:
                     fair_dec = 1.0 / fair_p
                     point = o.get("point")
                     point_str = f" {point:+g}" if isinstance(point, (int, float)) else ""
