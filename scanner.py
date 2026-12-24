@@ -180,8 +180,9 @@ def find_ev_plays(game: dict) -> tuple[list[tuple[float, str]], list[tuple[float
 
     sharp_markets = {m["key"]: m for m in books[SHARP_BOOK].get("markets", [])}
     matchup = f"{game['away_team']} @ {game['home_team']}"
-    alerts = []
-    watchlist = []
+
+    # Keep only the SINGLE BEST book per (matchup, market, outcome, point)
+    best_by_play: dict[tuple, dict] = {}
 
     for m_key in ("h2h", "spreads", "totals"):
         if m_key not in sharp_markets:
@@ -202,8 +203,6 @@ def find_ev_plays(game: dict) -> tuple[list[tuple[float, str]], list[tuple[float
             if m_key not in target_markets:
                 continue
 
-            book_label = BOOK_LABELS.get(book_key, book_key)
-
             for o in target_markets[m_key].get("outcomes", []):
                 key = (o["name"], o.get("point"))
                 if key not in fair_probs:
@@ -220,36 +219,61 @@ def find_ev_plays(game: dict) -> tuple[list[tuple[float, str]], list[tuple[float
                 if ev_pct > MAX_NET_EV_PERCENT or ev_pct < WATCHLIST_EV_PERCENT:
                     continue
 
-                point = o.get("point")
-                point_str = f" {point:+g}" if isinstance(point, (int, float)) else ""
-                fair_dec = 1.0 / fair_p
+                play_id = (matchup, m_key, o["name"], o.get("point"))
+                existing = best_by_play.get(play_id)
+                if existing is None or ev_pct > existing["ev_pct"]:
+                    best_by_play[play_id] = {
+                        "ev_pct": ev_pct,
+                        "ev": ev,
+                        "book_key": book_key,
+                        "book_dec": book_dec,
+                        "fair_p": fair_p,
+                        "m_key": m_key,
+                        "name": o["name"],
+                        "point": o.get("point"),
+                    }
 
-                if ev_pct >= MIN_NET_EV_PERCENT:
-                    my_stake, my_pct = calc_kelly_stake(fair_p, ev["best_dec"], BANKROLL)
-                    wife_stake, wife_pct = calc_kelly_stake(fair_p, ev["best_dec"], WIFE_BANKROLL)
+    alerts = []
+    watchlist = []
 
-                    if book_key == "prophetx":
-                        ev_label = "Net (after 2%)"
-                    elif book_key in ("kalshi", "polymarket"):
-                        ev_label = "Taker Net"
-                    else:
-                        ev_label = "Net"
+    for play_id, p in best_by_play.items():
+        ev_pct = p["ev_pct"]
+        ev = p["ev"]
+        book_key = p["book_key"]
+        book_label = BOOK_LABELS.get(book_key, book_key)
+        book_dec = p["book_dec"]
+        fair_p = p["fair_p"]
+        fair_dec = 1.0 / fair_p
+        m_key = p["m_key"]
+        point = p["point"]
+        point_str = f" {point:+g}" if isinstance(point, (int, float)) else ""
 
-                    text = (
-                        f"🎯 **{ev_pct:+.2f}% {ev_label} EV** | {matchup}\n"
-                        f"• **{m_key.upper()}:** {o['name']}{point_str} @ **{decimal_to_american(book_dec)}** ({book_label})\n"
-                        f"• **Pinnacle Fair (Power):** {decimal_to_american(fair_dec)} ({fair_p * 100:.1f}%)\n"
-                        f"• **Gross:** {ev['gross']:+.2f}% | **{ev_label}:** **{ev['net']:+.2f}%**\n"
-                        f"• **½ Kelly:** You **${my_stake:.2f}** ({my_pct:.2f}%) | {WIFE_CODE_NAME} **${wife_stake:.2f}** ({wife_pct:.2f}%)"
-                    )
-                    alerts.append((ev_pct, text))
-                else:
-                    wl_text = (
-                        f"• **+{ev_pct:.2f}%** | {matchup} — {m_key.upper()} "
-                        f"{o['name']}{point_str} @ **{decimal_to_american(book_dec)}** ({book_label}) "
-                        f"[Fair: {decimal_to_american(fair_dec)}]"
-                    )
-                    watchlist.append((ev_pct, wl_text))
+        if ev_pct >= MIN_NET_EV_PERCENT:
+            my_stake, my_pct = calc_kelly_stake(fair_p, ev["best_dec"], BANKROLL)
+            wife_stake, wife_pct = calc_kelly_stake(fair_p, ev["best_dec"], WIFE_BANKROLL)
+
+            if book_key == "prophetx":
+                ev_label = "Net (after 2%)"
+            elif book_key in ("kalshi", "polymarket"):
+                ev_label = "Taker Net"
+            else:
+                ev_label = "Net"
+
+            text = (
+                f"🎯 **{ev_pct:+.2f}% {ev_label} EV** | {matchup}\n"
+                f"• **{m_key.upper()}:** {p['name']}{point_str} @ **{decimal_to_american(book_dec)}** ({book_label})\n"
+                f"• **Pinnacle Fair (Power):** {decimal_to_american(fair_dec)} ({fair_p * 100:.1f}%)\n"
+                f"• **Gross:** {ev['gross']:+.2f}% | **{ev_label}:** **{ev['net']:+.2f}%**\n"
+                f"• **½ Kelly:** You **${my_stake:.2f}** ({my_pct:.2f}%) | {WIFE_CODE_NAME} **${wife_stake:.2f}** ({wife_pct:.2f}%)"
+            )
+            alerts.append((ev_pct, text))
+        else:
+            wl_text = (
+                f"• **+{ev_pct:.2f}%** | {matchup} — {m_key.upper()} "
+                f"{p['name']}{point_str} @ **{decimal_to_american(book_dec)}** ({book_label}) "
+                f"[Fair: {decimal_to_american(fair_dec)}]"
+            )
+            watchlist.append((ev_pct, wl_text))
 
     return alerts, watchlist
 
