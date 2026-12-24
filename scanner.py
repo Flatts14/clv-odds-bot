@@ -1,15 +1,21 @@
 import os
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 import requests
 
 API_KEY = os.environ["ODDS_API_KEY"]
 WEBHOOK_URL = os.environ["DISCORD_WEBHOOK_URL"]
 
-SPORT = "americanfootball_nfl"
+# Multi-sport scanning (each sport uses 3 credits per run; comment out any sport to save credits)
+SPORTS = [
+    ("americanfootball_nfl", "NFL"),
+    ("basketball_nba", "NBA"),
+    ("icehockey_nhl", "NHL"),
+]
 MARKETS = "h2h,spreads,totals"
 SHARP_BOOK = "pinnacle"
 
-# Added "williamhill_us" (Caesars) — note: The Odds API may require a paid plan for Caesars
+# Complete Maine legal online sportsbooks (DraftKings, Caesars) + exchanges
 TARGET_BOOKS = {"draftkings", "williamhill_us", "prophetx", "kalshi", "polymarket"}
 BOOKMAKERS = ",".join([SHARP_BOOK] + sorted(TARGET_BOOKS))
 
@@ -40,12 +46,24 @@ MAX_PINNACLE_HOLD = 0.045   # Ignore wide/illiquid Pinnacle markets (>4.5% hold)
 
 # Exchange Taker Fee Coefficients
 POLYMARKET_TAKER_COEFF = 0.05
+EST_TZ = ZoneInfo("America/New_York")
 
 
 def decimal_to_american(dec: float) -> str:
     if dec >= 2.0:
         return f"+{int(round((dec - 1.0) * 100))}"
     return f"{int(round(-100.0 / (dec - 1.0)))}"
+
+
+def format_game_time_est(commence_time: str | None) -> str:
+    """Formats ISO commence_time into 'Sun 1:00 PM EST'."""
+    if not commence_time:
+        return "TBD"
+    try:
+        dt = datetime.fromisoformat(commence_time.replace("Z", "+00:00")).astimezone(EST_TZ)
+        return dt.strftime("%a %I:%M %p EST").replace(" 0", " ")
+    except ValueError:
+        return "TBD"
 
 
 def is_market_fresh(market: dict, max_minutes: int = MAX_STALE_MINUTES) -> bool:
@@ -170,7 +188,7 @@ def calc_fee_adjusted_ev(book_key: str, fair_p: float, book_dec: float) -> dict:
     }
 
 
-def find_ev_plays(game: dict) -> tuple[list[tuple[float, str]], list[tuple[float, str]]]:
+def find_ev_plays(game: dict, sport_label: str) -> tuple[list[tuple[float, str]], list[tuple[float, str]]]:
     if not is_game_pregame(game):
         return [], []
 
@@ -180,8 +198,9 @@ def find_ev_plays(game: dict) -> tuple[list[tuple[float, str]], list[tuple[float
 
     sharp_markets = {m["key"]: m for m in books[SHARP_BOOK].get("markets", [])}
     matchup = f"{game['away_team']} @ {game['home_team']}"
+    game_time = format_game_time_est(game.get("commence_time"))
 
-    # Keep only the SINGLE BEST book per (matchup, market, outcome, point)
+    # Keep only the SINGLE BEST book per (sport, matchup, market, outcome, point)
     best_by_play: dict[tuple, dict] = {}
 
     for m_key in ("h2h", "spreads", "totals"):
@@ -219,7 +238,7 @@ def find_ev_plays(game: dict) -> tuple[list[tuple[float, str]], list[tuple[float
                 if ev_pct > MAX_NET_EV_PERCENT or ev_pct < WATCHLIST_EV_PERCENT:
                     continue
 
-                play_id = (matchup, m_key, o["name"], o.get("point"))
+                play_id = (sport_label, matchup, m_key, o["name"], o.get("point"))
                 existing = best_by_play.get(play_id)
                 if existing is None or ev_pct > existing["ev_pct"]:
                     best_by_play[play_id] = {
@@ -260,7 +279,7 @@ def find_ev_plays(game: dict) -> tuple[list[tuple[float, str]], list[tuple[float
                 ev_label = "Net"
 
             text = (
-                f"🎯 **{ev_pct:+.2f}% {ev_label} EV** | {matchup}\n"
+                f"🎯 **{ev_pct:+.2f}% {ev_label} EV** | **[{sport_label}]** {matchup} ({game_time})\n"
                 f"• **{m_key.upper()}:** {p['name']}{point_str} @ **{decimal_to_american(book_dec)}** ({book_label})\n"
                 f"• **Pinnacle Fair (Power):** {decimal_to_american(fair_dec)} ({fair_p * 100:.1f}%)\n"
                 f"• **Gross:** {ev['gross']:+.2f}% | **{ev_label}:** **{ev['net']:+.2f}%**\n"
@@ -269,7 +288,7 @@ def find_ev_plays(game: dict) -> tuple[list[tuple[float, str]], list[tuple[float
             alerts.append((ev_pct, text))
         else:
             wl_text = (
-                f"• **+{ev_pct:.2f}%** | {matchup} — {m_key.upper()} "
+                f"• **+{ev_pct:.2f}%** | **[{sport_label}]** {matchup} ({game_time}) — {m_key.upper()} "
                 f"{p['name']}{point_str} @ **{decimal_to_american(book_dec)}** ({book_label}) "
                 f"[Fair: {decimal_to_american(fair_dec)}]"
             )
@@ -299,27 +318,36 @@ def send_discord_message(content: str) -> None:
 
 
 def main():
-    url = f"https://api.the-odds-api.com/v4/sports/{SPORT}/odds/"
-    params = {
-        "apiKey": API_KEY,
-        "bookmakers": BOOKMAKERS,
-        "markets": MARKETS,
-        "oddsFormat": "decimal",
-    }
-    resp = requests.get(url, params=params, timeout=20)
-    resp.raise_for_status()
-    games = resp.json()
-
-    remaining = resp.headers.get("x-requests-remaining", "?")
-    last_cost = resp.headers.get("x-requests-last", "?")
-    footer = f"_API Credits Remaining: {remaining} (Last call: {last_cost})_"
-
     all_alerts = []
     all_watchlist = []
-    for game in games:
-        alerts, watchlist = find_ev_plays(game)
-        all_alerts.extend(alerts)
-        all_watchlist.extend(watchlist)
+    remaining = "?"
+    total_cost = 0
+
+    for sport_key, sport_label in SPORTS:
+        url = f"https://api.the-odds-api.com/v4/sports/{sport_key}/odds/"
+        params = {
+            "apiKey": API_KEY,
+            "bookmakers": BOOKMAKERS,
+            "markets": MARKETS,
+            "oddsFormat": "decimal",
+        }
+        resp = requests.get(url, params=params, timeout=20)
+        resp.raise_for_status()
+        games = resp.json()
+
+        remaining = resp.headers.get("x-requests-remaining", remaining)
+        last_cost = resp.headers.get("x-requests-last", "0")
+        try:
+            total_cost += int(last_cost)
+        except ValueError:
+            pass
+
+        for game in games:
+            alerts, watchlist = find_ev_plays(game, sport_label)
+            all_alerts.extend(alerts)
+            all_watchlist.extend(watchlist)
+
+    footer = f"_API Credits Remaining: {remaining} (This scan: {total_cost})_"
 
     all_alerts.sort(key=lambda x: x[0], reverse=True)
     all_watchlist.sort(key=lambda x: x[0], reverse=True)
