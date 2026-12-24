@@ -1,63 +1,46 @@
 import os
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 import requests
 
 API_KEY = os.environ["ODDS_API_KEY"]
 WEBHOOK_URL = os.environ["DISCORD_WEBHOOK_URL"]
 
+SPORT = "americanfootball_nfl"
 MARKETS = "h2h,spreads,totals"
 SHARP_BOOK = "pinnacle"
-TARGET_BOOKS = {"draftkings", "prophetx", "kalshi", "polymarket"}
+
+# Added "williamhill_us" (Caesars) — note: The Odds API may require a paid plan for Caesars
+TARGET_BOOKS = {"draftkings", "williamhill_us", "prophetx", "kalshi", "polymarket"}
 BOOKMAKERS = ",".join([SHARP_BOOK] + sorted(TARGET_BOOKS))
 
-# Bankroll & Staking Settings
-BANKROLL = 305.85              # Your bankroll (Total Wallet from Juice Reel)
-WIFE_BANKROLL = 200.00         # Her bankroll
-WIFE_CODE_NAME = "Queen Duck"  # Her syndicate code name
-KELLY_FRACTION = 0.50          # Half-Kelly for bankroll protection
-MAX_STAKE_PCT = 2.0            # Cap any single alert at 2.0% of bankroll
-MIN_NET_EV_PERCENT = 2.2       # Minimum TAKER Net EV% (after fees) to alert
-MAX_NET_EV_PERCENT = 15.0   # Skip stale/live-line outliers over 15% EV
-# Quality Filters
-MAX_STALE_MINUTES = 15         # Ignore Pinnacle lines older than this
-MAX_PINNACLE_HOLD = 0.045      # Ignore wide/illiquid Pinnacle markets (>4.5% hold)
+# Display names for cleaner Discord alerts
+BOOK_LABELS = {
+    "draftkings": "DraftKings",
+    "williamhill_us": "Caesars",
+    "prophetx": "ProphetX",
+    "kalshi": "Kalshi",
+    "polymarket": "Polymarket",
+}
 
-# Polymarket taker fee coefficient:
-# 0.05 = International sports/NFL, 0.0695 = Polymarket US API baseline
+# Bankroll & Staking Settings
+BANKROLL = 305.85           # Your Juice Reel Total Wallet
+WIFE_BANKROLL = 200.00      # Queen Duck
+WIFE_CODE_NAME = "Queen Duck"
+KELLY_FRACTION = 0.50       # Half-Kelly
+MAX_STAKE_PCT = 2.0         # 2.0% max cap ($6.12 you / $4.00 her)
+
+# EV Thresholds (Taker Net EV%, after fees)
+MIN_NET_EV_PERCENT = 1.0    # Full +EV alert floor
+WATCHLIST_EV_PERCENT = 0.5  # Near-miss watchlist (0.5% to 0.99% Net EV)
+MAX_NET_EV_PERCENT = 15.0   # Skip stale/live-line outliers over 15% EV
+
+# Quality Filters
+MAX_STALE_MINUTES = 15      # Ignore Pinnacle lines older than this
+MAX_PINNACLE_HOLD = 0.045   # Ignore wide/illiquid Pinnacle markets (>4.5% hold)
+
+# Exchange Taker Fee Coefficients
 POLYMARKET_TAKER_COEFF = 0.05
 
-
-def get_scheduled_sports() -> tuple[list[str], str]:
-    """
-    Returns (list_of_sport_keys, window_label) based on current EST day & hour.
-    - Morning window (before 12 PM EST):
-      Daily NBA/NHL + Fri/Sat/Sun NFL & EPL Soccer.
-    - Afternoon window (12 PM EST or later):
-      NBA & NHL only (catches injury reports & goalie confirmations).
-    """
-    now_est = datetime.now(ZoneInfo("America/New_York"))
-    weekday = now_est.weekday()  # 0=Mon ... 4=Fri, 5=Sat, 6=Sun
-    is_morning = now_est.hour < 12
-
-    sports = [
-        "basketball_nba",
-        "icehockey_nhl",
-        "basketball_ncaab",
-        "americanfootball_ncaaf",
-    ]
-
-    if is_morning:
-        window = "Morning Opener Scan"
-    else:
-        window = "Afternoon Pre-Lock Scan"
-
-    if weekday in (1, 3, 4, 5, 6):  # Tue, Thu, Fri, Sat, Sun
-            sports.append("americanfootball_nfl")
-    if weekday in (1, 2, 5, 6):     # Tue, Wed, Sat, Sun
-            sports.append("soccer_epl")
-
-    return sports, f"{window} ({now_est.strftime('%a %I:%M %p EST')})"   
 
 def decimal_to_american(dec: float) -> str:
     if dec >= 2.0:
@@ -66,6 +49,7 @@ def decimal_to_american(dec: float) -> str:
 
 
 def is_market_fresh(market: dict, max_minutes: int = MAX_STALE_MINUTES) -> bool:
+    """Returns False if market last_update timestamp is older than max_minutes."""
     ts = market.get("last_update")
     if not ts:
         return True
@@ -77,8 +61,23 @@ def is_market_fresh(market: dict, max_minutes: int = MAX_STALE_MINUTES) -> bool:
         return True
 
 
+def is_game_pregame(game: dict) -> bool:
+    """Returns False if the game has already started."""
+    ts = game.get("commence_time")
+    if not ts:
+        return True
+    try:
+        commence = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        return commence > datetime.now(timezone.utc)
+    except ValueError:
+        return True
+
+
 def devig_power(outcomes: list[dict]) -> dict:
-    """Power devigging: solves sum(q_i^k) = 1 to correct favorite-longshot bias."""
+    """
+    Power devigging: solves sum(q_i^k) = 1 to correct favorite-longshot bias.
+    Returns {(name, point): fair_prob} or {} if market is invalid/too wide.
+    """
     implied = {}
     for o in outcomes:
         price = o.get("price")
@@ -96,6 +95,7 @@ def devig_power(outcomes: list[dict]) -> dict:
         return {}
 
     probs = list(implied.values())
+
     lo, hi = 1.0, 5.0
     for _ in range(50):
         mid = (lo + hi) / 2.0
@@ -109,7 +109,8 @@ def devig_power(outcomes: list[dict]) -> dict:
     return {key: q ** k for key, q in implied.items()}
 
 
-def calc_kelly_stake(fair_p: float, net_dec: float) -> tuple[float, float]:
+def calc_kelly_stake(fair_p: float, net_dec: float, bankroll: float) -> tuple[float, float]:
+    """Returns (stake_dollars, pct_of_bankroll) using fractional Kelly, capped at MAX_STAKE_PCT."""
     b = net_dec - 1.0
     if b <= 0:
         return 0.0, 0.0
@@ -117,12 +118,12 @@ def calc_kelly_stake(fair_p: float, net_dec: float) -> tuple[float, float]:
     if full_kelly <= 0:
         return 0.0, 0.0
     frac = min(full_kelly * KELLY_FRACTION, MAX_STAKE_PCT / 100.0)
-    return BANKROLL * frac, frac * 100.0
+    return bankroll * frac, frac * 100.0
 
 
-def calc_taker_ev(book_key: str, fair_p: float, book_dec: float) -> dict:
+def calc_fee_adjusted_ev(book_key: str, fair_p: float, book_dec: float) -> dict:
     """
-    Calculates Gross EV% and exact TAKER Net EV% after platform fees.
+    Taker-Only mode: calculates Gross EV% and exact Taker Net EV% after platform fees.
     """
     gross_ev = (fair_p * book_dec - 1.0) * 100.0
     p = 1.0 / book_dec
@@ -134,8 +135,8 @@ def calc_taker_ev(book_key: str, fair_p: float, book_dec: float) -> dict:
         return {
             "gross": gross_ev,
             "net": taker_ev,
-            "net_dec": taker_dec,
-            "fee_label": "Taker Net",
+            "sort_ev": taker_ev,
+            "best_dec": taker_dec,
         }
 
     if book_key == "polymarket":
@@ -145,8 +146,8 @@ def calc_taker_ev(book_key: str, fair_p: float, book_dec: float) -> dict:
         return {
             "gross": gross_ev,
             "net": taker_ev,
-            "net_dec": taker_dec,
-            "fee_label": "Taker Net",
+            "sort_ev": taker_ev,
+            "best_dec": taker_dec,
         }
 
     if book_key == "prophetx":
@@ -156,32 +157,31 @@ def calc_taker_ev(book_key: str, fair_p: float, book_dec: float) -> dict:
         return {
             "gross": gross_ev,
             "net": net_ev,
-            "net_dec": net_dec,
-            "fee_label": "Net (after 2%)",
+            "sort_ev": net_ev,
+            "best_dec": net_dec,
         }
 
-    # DraftKings / standard sportsbook (vig baked into posted line)
+    # DraftKings, Caesars (williamhill_us), and standard sportsbooks (0% extra fee)
     return {
         "gross": gross_ev,
         "net": gross_ev,
-        "net_dec": book_dec,
-        "fee_label": "Net",
+        "sort_ev": gross_ev,
+        "best_dec": book_dec,
     }
 
 
-def find_ev_plays(game: dict, sport_label: str) -> list[tuple[float, str]]:
-    commence_str = game.get("commence_time")
-    if commence_str:
-        commence_dt = datetime.fromisoformat(commence_str.replace("Z", "+00:00"))
-        if commence_dt <= datetime.now(timezone.utc):
-            return []
+def find_ev_plays(game: dict) -> tuple[list[tuple[float, str]], list[tuple[float, str]]]:
+    if not is_game_pregame(game):
+        return [], []
+
     books = {b["key"]: b for b in game.get("bookmakers", [])}
     if SHARP_BOOK not in books:
-        return []
+        return [], []
 
     sharp_markets = {m["key"]: m for m in books[SHARP_BOOK].get("markets", [])}
     matchup = f"{game['away_team']} @ {game['home_team']}"
-    plays = []
+    alerts = []
+    watchlist = []
 
     for m_key in ("h2h", "spreads", "totals"):
         if m_key not in sharp_markets:
@@ -198,13 +198,11 @@ def find_ev_plays(game: dict, sport_label: str) -> list[tuple[float, str]]:
         for book_key in sorted(TARGET_BOOKS):
             if book_key not in books:
                 continue
-            target_book = books[book_key]
-            target_markets = {m["key"]: m for m in target_book.get("markets", [])}
+            target_markets = {m["key"]: m for m in books[book_key].get("markets", [])}
             if m_key not in target_markets:
                 continue
 
-            book_link = target_book.get("link")
-            mkt_link = target_markets[m_key].get("link")
+            book_label = BOOK_LABELS.get(book_key, book_key)
 
             for o in target_markets[m_key].get("outcomes", []):
                 key = (o["name"], o.get("point"))
@@ -216,94 +214,121 @@ def find_ev_plays(game: dict, sport_label: str) -> list[tuple[float, str]]:
                 if not book_dec or book_dec <= 1.0:
                     continue
 
-                ev = calc_taker_ev(book_key, fair_p, book_dec)
-                if MIN_NET_EV_PERCENT <= ev["net"] <= MAX_NET_EV_PERCENT:
-                    fair_dec = 1.0 / fair_p
-                    point = o.get("point")
-                    point_str = f" {point:+g}" if isinstance(point, (int, float)) else ""
-                    stake, pct = calc_kelly_stake(fair_p, ev["net_dec"])
-                    wife_stake = WIFE_BANKROLL * (pct / 100.0)
+                ev = calc_fee_adjusted_ev(book_key, fair_p, book_dec)
+                ev_pct = ev["sort_ev"]
 
-                    link = o.get("link") or mkt_link or book_link
-                    book_display = f"[`{book_key}`]({link})" if link else f"`{book_key}`"
+                if ev_pct > MAX_NET_EV_PERCENT or ev_pct < WATCHLIST_EV_PERCENT:
+                    continue
+
+                point = o.get("point")
+                point_str = f" {point:+g}" if isinstance(point, (int, float)) else ""
+                fair_dec = 1.0 / fair_p
+
+                if ev_pct >= MIN_NET_EV_PERCENT:
+                    my_stake, my_pct = calc_kelly_stake(fair_p, ev["best_dec"], BANKROLL)
+                    wife_stake, wife_pct = calc_kelly_stake(fair_p, ev["best_dec"], WIFE_BANKROLL)
+
+                    if book_key == "prophetx":
+                        ev_label = "Net (after 2%)"
+                    elif book_key in ("kalshi", "polymarket"):
+                        ev_label = "Taker Net"
+                    else:
+                        ev_label = "Net"
 
                     text = (
-                        f"🎯 **{ev['net']:+.2f}% Taker Net EV** | [{sport_label}] {matchup}\n"
-                        f"• **{m_key.upper()}:** {o['name']}{point_str} @ **{decimal_to_american(book_dec)}** ({book_display})\n"
+                        f"🎯 **{ev_pct:+.2f}% {ev_label} EV** | {matchup}\n"
+                        f"• **{m_key.upper()}:** {o['name']}{point_str} @ **{decimal_to_american(book_dec)}** ({book_label})\n"
                         f"• **Pinnacle Fair (Power):** {decimal_to_american(fair_dec)} ({fair_p * 100:.1f}%)\n"
-                        f"• **Gross:** {ev['gross']:+.2f}% | **{ev['fee_label']}:** **{ev['net']:+.2f}%**\n"
-                        f"• **½ Kelly Size ({pct:.2f}%):** **You:** ${stake:.2f} | **{WIFE_CODE_NAME}:** ${wife_stake:.2f}"
+                        f"• **Gross:** {ev['gross']:+.2f}% | **{ev_label}:** **{ev['net']:+.2f}%**\n"
+                        f"• **½ Kelly:** You **${my_stake:.2f}** ({my_pct:.2f}%) | {WIFE_CODE_NAME} **${wife_stake:.2f}** ({wife_pct:.2f}%)"
                     )
-                    plays.append((ev["net"], text))
-    return plays
+                    alerts.append((ev_pct, text))
+                else:
+                    wl_text = (
+                        f"• **+{ev_pct:.2f}%** | {matchup} — {m_key.upper()} "
+                        f"{o['name']}{point_str} @ **{decimal_to_american(book_dec)}** ({book_label}) "
+                        f"[Fair: {decimal_to_american(fair_dec)}]"
+                    )
+                    watchlist.append((ev_pct, wl_text))
+
+    return alerts, watchlist
 
 
 def send_discord_message(content: str) -> None:
     chunk = ""
     for block in content.split("\n\n"):
         if len(chunk) + len(block) + 2 > 1900:
-            requests.post(WEBHOOK_URL, json={"content": chunk,    "flags":  4}, timeout=15).raise_for_status()
+            requests.post(
+                WEBHOOK_URL,
+                json={"content": chunk, "flags": 4},
+                timeout=15,
+            ).raise_for_status()
             chunk = block
         else:
             chunk = f"{chunk}\n\n{block}" if chunk else block
     if chunk:
-        requests.post(WEBHOOK_URL, json={"content": chunk, "flags": 4}, timeout=15).raise_for_status()
+        requests.post(
+            WEBHOOK_URL,
+            json={"content": chunk, "flags": 4},
+            timeout=15,
+        ).raise_for_status()
 
 
 def main():
-    sports, window_label = get_scheduled_sports()
-    sport_labels = {
-        "americanfootball_nfl": "NFL",
-        "basketball_nba": "NBA",
-        "icehockey_nhl": "NHL",
-        "soccer_epl": "EPL",
+    url = f"https://api.the-odds-api.com/v4/sports/{SPORT}/odds/"
+    params = {
+        "apiKey": API_KEY,
+        "bookmakers": BOOKMAKERS,
+        "markets": MARKETS,
+        "oddsFormat": "decimal",
     }
+    resp = requests.get(url, params=params, timeout=20)
+    resp.raise_for_status()
+    games = resp.json()
 
-    all_plays = []
-    remaining = "?"
-    total_cost = 0
-    total_games = 0
+    remaining = resp.headers.get("x-requests-remaining", "?")
+    last_cost = resp.headers.get("x-requests-last", "?")
+    footer = f"_API Credits Remaining: {remaining} (Last call: {last_cost})_"
 
-    for sport_key in sports:
-        url = f"https://api.the-odds-api.com/v4/sports/{sport_key}/odds/"
-        params = {
-            "apiKey": API_KEY,
-            "bookmakers": BOOKMAKERS,
-            "markets": MARKETS,
-            "oddsFormat": "decimal",
-            "includeLinks": "true",
-        }
-        resp = requests.get(url, params=params, timeout=20)
-        resp.raise_for_status()
-        games = resp.json()
-        total_games += len(games)
+    all_alerts = []
+    all_watchlist = []
+    for game in games:
+        alerts, watchlist = find_ev_plays(game)
+        all_alerts.extend(alerts)
+        all_watchlist.extend(watchlist)
 
-        remaining = resp.headers.get("x-requests-remaining", remaining)
-        last_cost = resp.headers.get("x-requests-last")
-        if last_cost and last_cost.isdigit():
-            total_cost += int(last_cost)
+    all_alerts.sort(key=lambda x: x[0], reverse=True)
+    all_watchlist.sort(key=lambda x: x[0], reverse=True)
 
-        label = sport_labels.get(sport_key, sport_key.upper())
-        for game in games:
-            all_plays.extend(find_ev_plays(game, label))
+    alert_texts = [text for _, text in all_alerts]
+    watchlist_texts = [text for _, text in all_watchlist[:5]]
 
-    # Combined best-first list across all sports (Taker Net EV%)
-    all_plays.sort(key=lambda x: x[0], reverse=True)
-    sorted_texts = [text for _, text in all_plays]
-
-    if sorted_texts:
+    if alert_texts:
         header = (
-            f"📊 **Pinnacle Power +EV (Taker-Only) — {window_label}**\n"
-            f"_{len(sorted_texts)} play(s) ≥ +{MIN_NET_EV_PERCENT:.1f}% Taker Net EV across {len(sports)} sport(s), Best First_"
+            f"📊 **Pinnacle Power +EV Scan ({len(alert_texts)} play(s) "
+            f"between +{MIN_NET_EV_PERCENT:.1f}% and +{MAX_NET_EV_PERCENT:.1f}% Taker Net EV)**"
         )
-        footer = f"_API Credits Remaining: {remaining} (This run: {total_cost})_"
-        if datetime.now(ZoneInfo("America/New_York")).weekday() == 6:  # Sunday
-            footer += "\n💡 *Sunday Bankroll Check: Check Juice Reel Total Wallet—if you're past ~$335, update `BANKROLL` in `scanner.py`!*"
-        send_discord_message(header + "\n\n" + "\n\n".join(sorted_texts) + "\n\n" + footer)
+        msg = header + "\n\n" + "\n\n".join(alert_texts)
+        if watchlist_texts:
+            msg += (
+                f"\n\n👀 **Watchlist ({WATCHLIST_EV_PERCENT:.1f}%–{MIN_NET_EV_PERCENT - 0.01:.2f}% Net EV):**\n"
+                + "\n".join(watchlist_texts)
+            )
+        msg += "\n\n" + footer
+        send_discord_message(msg)
+    elif watchlist_texts:
+        msg = (
+            f"👀 **Watchlist Only (0 full alerts ≥ +{MIN_NET_EV_PERCENT:.1f}%, "
+            f"top near-misses {WATCHLIST_EV_PERCENT:.1f}%–{MIN_NET_EV_PERCENT - 0.01:.2f}% Net EV):**\n"
+            + "\n".join(watchlist_texts)
+            + "\n\n"
+            + footer
+        )
+        send_discord_message(msg)
     else:
-        print(f"{window_label}: Scanned {total_games} games across {sports}. No plays met +{MIN_NET_EV_PERCENT:.1f}% Taker Net EV. Credits left: {remaining}")
         send_discord_message(
-            f"No +EV plays found between {MIN_NET_EV_PERCENT}% and {MAX_NET_EV_PERCENT}% on this scan."
+            f"No +EV plays found between {MIN_NET_EV_PERCENT:.1f}% and {MAX_NET_EV_PERCENT:.1f}% "
+            f"(or watchlist ≥ {WATCHLIST_EV_PERCENT:.1f}%) on this scan.\n\n{footer}"
         )
 
 
